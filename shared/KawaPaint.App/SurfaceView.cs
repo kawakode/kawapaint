@@ -10,6 +10,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using KawaPaint.App.Core;
 using KawaPaint.Engine;
 using KawaPaint.Engine.MailMerge;
 
@@ -93,6 +94,16 @@ public sealed partial class SurfaceView : Control
     public bool PenEraserEnabled { get; set; } = true;
     public bool TouchNavigationEnabled { get; set; } = true;
     public bool TouchDrawingEnabled { get; set; }
+
+    /// <summary>Multiplies how far a wheel, trackpad scroll or trackpad pinch zooms; see <see cref="WheelZoom"/>.</summary>
+    public double ZoomSensitivity { get; set; } = 1.0;
+
+    /// <summary>
+    /// Wheel and two-finger scrolling pan the view, and zoom only with Ctrl (or Cmd) held, like
+    /// most trackpad-first apps. A trackpad pinch still zooms: Windows and browsers report it as a
+    /// Ctrl+wheel, and macOS as a magnify gesture.
+    /// </summary>
+    public bool ScrollPans { get; set; }
     public SelectionCombineMode SelectionCombineMode { get; set; } = SelectionCombineMode.Replace;
 
     public ITool CurrentTool { get; set; } = new PencilTool();
@@ -173,6 +184,9 @@ public sealed partial class SurfaceView : Control
             int index = _document.IndexOfFrame(frame);
             if (index >= 0 && index != _document.ActiveFrameIndex) SetActiveFrame(index);
         };
+
+        // A macOS trackpad pinch arrives as a magnify gesture, not as a wheel event.
+        AddHandler(PointerTouchPadGestureMagnifyEvent, OnTouchPadMagnify);
     }
 
     public double Zoom => _zoom;
@@ -900,16 +914,41 @@ public sealed partial class SurfaceView : Control
             return;
         }
 
-        Point p = e.GetPosition(this);
+        bool zoomModifier = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+        if (ScrollPans && !zoomModifier)
+        {
+            _origin += new Point(e.Delta.X * 60, e.Delta.Y * 60);
+            InvalidateVisual();
+            ViewChanged?.Invoke();
+            e.Handled = true;
+            return;
+        }
+
+        // Proportional to the delta: a mouse notch is one step, while a trackpad's stream of tiny
+        // deltas adds up smoothly instead of zooming a full step per event.
+        ZoomAround(e.GetPosition(this), WheelZoom.Factor(e.Delta.Y, ZoomSensitivity));
+        e.Handled = true;
+    }
+
+    private void OnTouchPadMagnify(object? sender, PointerDeltaEventArgs e)
+    {
+        if (SuppressPointerInput || _composite is null) return;
+        ZoomAround(e.GetPosition(this), WheelZoom.PinchFactor(e.Delta.Y, ZoomSensitivity));
+        e.Handled = true;
+    }
+
+    /// <summary>Multiplies the zoom by <paramref name="factor"/>, keeping the image point under
+    /// <paramref name="p"/> (control coordinates) where it is.</summary>
+    private void ZoomAround(Point p, double factor)
+    {
+        if (factor == 1) return;
         double ix = (p.X - _origin.X) / _zoom;
         double iy = (p.Y - _origin.Y) / _zoom;
-        double factor = e.Delta.Y > 0 ? 1.2 : 1 / 1.2;
         _zoom = Math.Clamp(_zoom * factor, 0.02, 64.0);
         _origin = new Point(p.X - ix * _zoom, p.Y - iy * _zoom);
         InvalidateVisual();
         ZoomChanged?.Invoke(_zoom);
         ViewChanged?.Invoke();
-        e.Handled = true;
     }
 
     private Point ControlToImage(Point p) => new((p.X - _origin.X) / _zoom, (p.Y - _origin.Y) / _zoom);

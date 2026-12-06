@@ -224,7 +224,8 @@ public sealed class ModelPreview : Control
     {
         base.OnPointerWheelChanged(e);
         if (_mesh is null || e.Delta.Y == 0) return;
-        Zoom = Math.Clamp(Zoom * (e.Delta.Y > 0 ? 1.15f : 1 / 1.15f), 0.2f, 20f);
+        // Proportional, like the canvas: a trackpad's tiny deltas must not each zoom a full notch.
+        Zoom = Math.Clamp(Zoom * (float)KawaPaint.App.Core.WheelZoom.Factor(e.Delta.Y, 1, 1.15), 0.2f, 20f);
         RequestRender();
         e.Handled = true;
     }

@@ -1778,6 +1778,8 @@ public partial class MainView : UserControl
         Canvas.EraserPressure = drawing.EraserPressure;
         Canvas.PenEraserEnabled = drawing.PenEraserEnabled;
         Canvas.TouchNavigationEnabled = drawing.TouchNavigationEnabled;
+        Canvas.ZoomSensitivity = WheelZoom.ClampSensitivity(drawing.ZoomSensitivity);
+        Canvas.ScrollPans = drawing.ScrollPans;
         Canvas.TouchDrawingEnabled = drawing.TouchDrawingEnabled ?? _formFactor != FormFactor.Desktop;
     }
 

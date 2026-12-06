@@ -46,6 +46,14 @@ public sealed class SettingsDialog : AppDialog
     private readonly CheckBox _touchNavigation = new() { Content = "Use touch for pan and pinch zoom" };
     private readonly CheckBox _touchDrawing = new() { Content = "Draw with one finger" };
 
+    // Navigation (wheel / trackpad)
+    private readonly NumericUpDown _zoomSensitivity = new()
+    {
+        Minimum = (decimal)(WheelZoom.MinSensitivity * 100), Maximum = (decimal)(WheelZoom.MaxSensitivity * 100),
+        Increment = 10, FormatString = "0"
+    };
+    private readonly CheckBox _scrollPans = new() { Content = "Scroll pans the canvas (Ctrl/Cmd + scroll or pinch zooms)" };
+
     // Git
     private readonly CheckBox _gitEnabled = new() { Content = "Keep local git history" };
     private readonly CheckBox _gitTrackConfig = new() { Content = "Track this app's own configuration" };
@@ -170,7 +178,13 @@ public sealed class SettingsDialog : AppDialog
             _touchDrawing,
             Note("Pressure is read per pointer sample. Touch navigation pans and pinch-zooms with two " +
                  "fingers, and with one finger too when one-finger drawing is off. Touch is ignored " +
-                 "during a pen stroke."));
+                 "during a pen stroke."),
+            new TextBlock { Text = "Wheel and trackpad", FontWeight = FontWeight.Bold, Margin = new Thickness(0, 8, 0, 0) },
+            Row("Zoom sensitivity", _zoomSensitivity, "%"),
+            _scrollPans,
+            Note("Zoom follows how far you scroll, so a trackpad zooms gradually instead of a full " +
+                 "step per tiny movement. At 100 % one mouse-wheel notch zooms 1.2x; lower it if zooming " +
+                 "still feels too fast."));
     }
 
     private StackPanel GitPage() => Stack(
@@ -293,6 +307,8 @@ public sealed class SettingsDialog : AppDialog
         _eraserPressure.SelectedIndex = PressureIndex(s.Drawing.EraserPressure);
         _penEraser.IsChecked = s.Drawing.PenEraserEnabled;
         _touchNavigation.IsChecked = s.Drawing.TouchNavigationEnabled;
+        _zoomSensitivity.Value = (decimal)Math.Round(WheelZoom.ClampSensitivity(s.Drawing.ZoomSensitivity) * 100);
+        _scrollPans.IsChecked = s.Drawing.ScrollPans;
         _touchDrawing.IsChecked = s.Drawing.TouchDrawingEnabled
                                   ?? DeviceInfo.Resolve(s.Workspace.Interface) != FormFactor.Desktop;
 
@@ -330,6 +346,9 @@ public sealed class SettingsDialog : AppDialog
             s.Drawing.EraserPressure = PressureValue(_eraserPressure);
             s.Drawing.PenEraserEnabled = _penEraser.IsChecked ?? true;
             s.Drawing.TouchNavigationEnabled = _touchNavigation.IsChecked ?? true;
+            if (_zoomSensitivity.Value is decimal zoomPercent)
+                s.Drawing.ZoomSensitivity = WheelZoom.ClampSensitivity((double)zoomPercent / 100);
+            s.Drawing.ScrollPans = _scrollPans.IsChecked ?? false;
             s.Drawing.TouchDrawingEnabled = _touchDrawing.IsChecked ?? false;
 
             s.Git.Enabled = _gitEnabled.IsChecked ?? false;

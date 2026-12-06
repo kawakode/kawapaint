@@ -125,6 +125,16 @@ public sealed class DrawingSettings
     /// beside a pen that does the drawing.
     /// </summary>
     public bool? TouchDrawingEnabled { get; set; }
+
+    /// <summary>
+    /// Multiplies how far the mouse wheel, trackpad scrolling and trackpad pinch zoom the canvas
+    /// (1 = one 1.2x step per wheel notch). Zoom is proportional to the scroll distance, so a
+    /// trackpad no longer zooms a full step per tiny event.
+    /// </summary>
+    public double ZoomSensitivity { get; set; } = 1.0;
+
+    /// <summary>Wheel and two-finger scrolling pan the canvas; Ctrl/Cmd+scroll and pinch zoom.</summary>
+    public bool ScrollPans { get; set; }
 }
 
 public sealed class AutosaveSettings

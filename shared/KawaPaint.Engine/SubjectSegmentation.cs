@@ -10,6 +10,9 @@
 //   - without one, the outermost ring of pixels is, and the band along the borders, plus any
 //     border-connected region of the border's own colours, starts out as probable background.
 // Transparent pixels are always background, so an already cut-out image keeps its cut.
+// The user's brush strokes (Remove Background's Keep / Remove) are certain subject or certain
+// background, and Keep also lifts its colours out of the border seeding, for a subject that
+// runs off the frame and so shows on the borders.
 //
 // It works on at most WorkingSize pixels per side: a 512 px copy is enough to find the subject,
 // and keeps the run around a second even single-threaded in the browser. Everything is plain
@@ -37,6 +40,11 @@ public sealed class SubjectOptions
     /// <summary>Background pockets inside a subject smaller than this share of the image are filled.</summary>
     public double MaxHoleShare { get; init; } = 0.0005;
 
+    /// <summary>The same, on a photo's backdrop (not a plain colour): pockets inside a subject
+    /// there are mostly its own colours that happen to match the backdrop (a white print on a
+    /// shirt against a white wall), so larger ones are filled. A Remove stroke keeps one open.</summary>
+    public double MaxPhotoHoleShare { get; init; } = 0.005;
+
     /// <summary>Background colours chosen by the user (the eyedropper). Empty: they are found
     /// automatically from the colours along the image's borders.</summary>
     public IReadOnlyList<ColorBgra> BackdropColors { get; init; } = [];
@@ -44,6 +52,31 @@ public sealed class SubjectOptions
     /// <summary>How far (RGB distance) a pixel may be from <see cref="BackdropColors"/> and still
     /// count as background when seeding. Null: worked out from the borders' noise.</summary>
     public double? BackdropTolerance { get; init; }
+
+    /// <summary>Parts the user marked as subject or as background, at any size (scaled to the image).</summary>
+    public SubjectStrokes? Strokes { get; init; }
+}
+
+/// <summary>The user's brush marks on a picture of the image: <see cref="Keep"/> where the subject
+/// is, <see cref="Remove"/> where the background is, 0 elsewhere. Any size: they are scaled.</summary>
+public sealed record SubjectStrokes(int Width, int Height, byte[] Marks)
+{
+    public const byte Keep = 1;
+    public const byte Remove = 2;
+
+    public bool IsEmpty => Array.IndexOf(Marks, Keep) < 0 && Array.IndexOf(Marks, Remove) < 0;
+
+    // Equal when the marks are, so unchanged strokes don't redo the search.
+    public bool Equals(SubjectStrokes? other)
+        => other is not null && Width == other.Width && Height == other.Height && Marks.AsSpan().SequenceEqual(other.Marks);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Width); hash.Add(Height);
+        hash.AddBytes(Marks);
+        return hash.ToHashCode();
+    }
 }
 
 /// <summary>The outcome of <see cref="SubjectSegmentation.Find"/>.</summary>
@@ -139,6 +172,16 @@ public static class SubjectSegmentation
         else SeedFromBorders(color, w, h, trimap, ringBackdrop, backdropCenters, threshold);
         for (int i = 0; i < n; i++) if (!opaque[i]) trimap[i] = 0;
 
+        // The user's strokes win over everything: kept is subject for sure, removed is background.
+        byte[]? stroked = null;
+        if (options.Strokes is { } strokes)
+        {
+            // A subject that runs off the frame puts its colours on the borders, which then pass
+            // for backdrop: what has the colours brushed as Keep starts out as subject instead.
+            if (!hinted) UnseedKeptColours(color, opaque, strokes, w, h, trimap, backdropCenters);
+            stroked = SeedFromStrokes(strokes, w, h, trimap, opaque);
+        }
+
         var labels = new bool[n];   // true = foreground
         for (int i = 0; i < n; i++) labels[i] = trimap[i] >= 2;
         if (!HasBoth(labels, opaque)) return Empty(fullW, fullH, w, h, backdrop);
@@ -190,7 +233,8 @@ public static class SubjectSegmentation
         }
 
         // --- Clean-up: drop specks, fill pinholes, number the subjects ---------------------
-        var (componentLabels, areas) = CleanUp(labels, w, h, options);
+        double holeShare = backdrop.Flat || backdrop.UserChosen ? options.MaxHoleShare : Math.Max(options.MaxHoleShare, options.MaxPhotoHoleShare);
+        var (componentLabels, areas) = CleanUp(labels, w, h, options, holeShare, stroked);
         if (areas.Length == 0) return Empty(fullW, fullH, w, h, backdrop);
 
         // The sure-background ring cannot be a subject; a subject that runs off the image edge
@@ -307,6 +351,75 @@ public static class SubjectSegmentation
                 trimap[y * w + x] = any ? (byte)2 : (byte)0;
             }
         }
+    }
+
+    /// <summary>Turns border-seeded background of the colours brushed as Keep (closer to them than
+    /// to the backdrop's), joined to the strokes, into probable subject.</summary>
+    private static void UnseedKeptColours(float[] color, bool[] opaque, SubjectStrokes strokes, int w, int h,
+        byte[] trimap, double[][] backdrop)
+    {
+        var none = new byte[w * h];
+        // Scaled the same way as for seeding, on a scratch trimap.
+        var keptLow = SeedFromStrokes(strokes, w, h, none, opaque);
+        var kept = new List<int>();
+        for (int i = 0; i < keptLow.Length; i++) if (keptLow[i] == SubjectStrokes.Keep && opaque[i]) kept.Add(i);
+        if (kept.Count == 0) return;
+        var centers = KMeans(color, kept, Math.Min(Components, kept.Count), 6);
+        const double Near = 30 * 30;
+        bool Lift(int i) => trimap[i] <= 1 && opaque[i] && NearestDistance2(color, i, centers) is var toKept && toKept <= Near
+            && (backdrop.Length == 0 || NearestDistance2(color, i, backdrop) > toKept);
+        // Only what joins the strokes through those colours: the same colours elsewhere in the
+        // picture (wood the colour of skin) stay as they were seeded.
+        var queue = new Queue<int>(kept);
+        var seen = new bool[trimap.Length];
+        foreach (int i in kept) seen[i] = true;
+        while (queue.Count > 0)
+        {
+            int i = queue.Dequeue();
+            int x = i % w, y = i / w;
+            for (int k = 0; k < 4; k++)
+            {
+                int nx = x + (k == 0 ? 1 : k == 1 ? -1 : 0), ny = y + (k == 2 ? 1 : k == 3 ? -1 : 0);
+                if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+                int j = ny * w + nx;
+                if (seen[j]) continue;
+                seen[j] = true;
+                if (trimap[j] >= 2) { queue.Enqueue(j); continue; }   // already subject: pass through
+                if (!Lift(j)) continue;
+                trimap[j] = 2;
+                queue.Enqueue(j);
+            }
+        }
+    }
+
+    /// <summary>Marks the user's strokes on the trimap (kept: sure subject, removed: sure
+    /// background) and returns them at working size.</summary>
+    private static byte[] SeedFromStrokes(SubjectStrokes strokes, int w, int h, byte[] trimap, bool[] opaque)
+    {
+        var low = new byte[w * h];
+        int sw = strokes.Width, sh = strokes.Height;
+        // Each working pixel takes the marks of the stroke pixels it covers; removal wins.
+        for (int y = 0; y < h; y++)
+        {
+            int y0 = y * sh / h, y1 = Math.Max(y0 + 1, (y + 1) * sh / h);
+            for (int x = 0; x < w; x++)
+            {
+                int x0 = x * sw / w, x1 = Math.Max(x0 + 1, (x + 1) * sw / w);
+                byte mark = 0;
+                for (int yy = y0; yy < y1 && mark != SubjectStrokes.Remove; yy++)
+                    for (int xx = x0; xx < x1; xx++)
+                    {
+                        byte m = strokes.Marks[yy * sw + xx];
+                        if (m == SubjectStrokes.Remove) { mark = m; break; }
+                        if (m == SubjectStrokes.Keep) mark = m;
+                    }
+                int i = y * w + x;
+                low[i] = mark;
+                if (mark == SubjectStrokes.Remove) trimap[i] = 0;
+                else if (mark == SubjectStrokes.Keep && opaque[i]) trimap[i] = 3;
+            }
+        }
+        return low;
     }
 
     /// <summary>
@@ -616,23 +729,31 @@ public static class SubjectSegmentation
             }
     }
 
-    private static (int[] Labels, int[] Areas) CleanUp(bool[] fg, int w, int h, SubjectOptions options)
+    /// <param name="stroked">The user's marks at working size (1 keep, 2 remove), or null:
+    /// a pocket they marked is never filled, a part they marked is never dropped.</param>
+    private static (int[] Labels, int[] Areas) CleanUp(bool[] fg, int w, int h, SubjectOptions options, double holeShare, byte[]? stroked = null)
     {
         int n = w * h;
         // Pinholes: background pockets that don't reach the edge and are tiny.
         var (bgLabels, bgAreas, bgTouches) = Label(fg, w, h, wantForeground: false);
-        int maxHole = (int)Math.Ceiling(n * options.MaxHoleShare);
+        var marked = new bool[bgAreas.Length];
+        if (stroked is not null)
+            for (int i = 0; i < n; i++) if (bgLabels[i] > 0 && stroked[i] == 2) marked[bgLabels[i] - 1] = true;
+        int maxHole = (int)Math.Ceiling(n * holeShare);
         for (int i = 0; i < n; i++)
         {
             int l = bgLabels[i];
-            if (l > 0 && !bgTouches[l - 1] && bgAreas[l - 1] <= maxHole) fg[i] = true;
+            if (l > 0 && !bgTouches[l - 1] && !marked[l - 1] && bgAreas[l - 1] <= maxHole) fg[i] = true;
         }
 
         var (labels, areas, _) = Label(fg, w, h, wantForeground: true);
+        var kept = new bool[areas.Length];
+        if (stroked is not null)
+            for (int i = 0; i < n; i++) if (labels[i] > 0 && stroked[i] == 1) kept[labels[i] - 1] = true;
         int largest = areas.Length == 0 ? 0 : areas.Max();
         double minArea = Math.Max(1, Math.Max(n * options.MinSubjectShare, largest * options.MinRelativeSize));
         // Keep the big enough components, renumbered largest first.
-        var order = Enumerable.Range(0, areas.Length).Where(c => areas[c] >= minArea)
+        var order = Enumerable.Range(0, areas.Length).Where(c => areas[c] >= minArea || kept[c])
             .OrderByDescending(c => areas[c]).ToArray();
         var remap = new int[areas.Length + 1];
         for (int r = 0; r < order.Length; r++) remap[order[r] + 1] = r + 1;

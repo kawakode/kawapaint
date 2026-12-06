@@ -937,20 +937,6 @@ public sealed partial class SurfaceView : Control
         e.Handled = true;
     }
 
-    /// <summary>Multiplies the zoom by <paramref name="factor"/>, keeping the image point under
-    /// <paramref name="p"/> (control coordinates) where it is.</summary>
-    private void ZoomAround(Point p, double factor)
-    {
-        if (factor == 1) return;
-        double ix = (p.X - _origin.X) / _zoom;
-        double iy = (p.Y - _origin.Y) / _zoom;
-        _zoom = Math.Clamp(_zoom * factor, 0.02, 64.0);
-        _origin = new Point(p.X - ix * _zoom, p.Y - iy * _zoom);
-        InvalidateVisual();
-        ZoomChanged?.Invoke(_zoom);
-        ViewChanged?.Invoke();
-    }
-
     private Point ControlToImage(Point p) => new((p.X - _origin.X) / _zoom, (p.Y - _origin.Y) / _zoom);
 
     private Point ImageToControl(double ix, double iy) => new(_origin.X + ix * _zoom, _origin.Y + iy * _zoom);

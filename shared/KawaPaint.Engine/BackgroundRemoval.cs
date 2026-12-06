@@ -64,6 +64,9 @@ public sealed record BackgroundOptions
     /// <summary>Softens the edge over this many pixels (0..10).</summary>
     public int Feather { get; init; }
 
+    /// <summary>Parts the user brushed as subject or background (the subject search only).</summary>
+    public SubjectStrokes? Strokes { get; init; }
+
     public static BackgroundOptions Default { get; } = new();
 
     /// <summary>The 0..100 tolerance scale as an RGB distance (100 = half the RGB cube's diagonal).</summary>
@@ -140,6 +143,10 @@ public sealed class BackgroundCut
 
 public static class BackgroundRemoval
 {
+    /// <summary>Mean step between neighbouring backdrop pixels (0..255) above which the backdrop
+    /// is taken for a photo's rather than a graphic's or a scan's.</summary>
+    private const double PhotoGrain = 2.0;
+
     /// <summary>The tolerance (0..100) used when none is set: a little above the backdrop's own noise.</summary>
     public static double AutoTolerance(Backdrop backdrop)
         => backdrop.UserChosen
@@ -162,7 +169,8 @@ public static class BackgroundRemoval
             MinRelativeSize = subjectOptions.MinRelativeSize,
             MaxHoleShare = subjectOptions.MaxHoleShare,
             BackdropColors = options.Colors,
-            BackdropTolerance = options.Colors.Count > 0 && options.Tolerance is { } t ? BackgroundOptions.ToDistance(t) : null
+            BackdropTolerance = options.Colors.Count > 0 && options.Tolerance is { } t ? BackgroundOptions.ToDistance(t) : null,
+            Strokes = options.Strokes ?? subjectOptions.Strokes
         };
 
         if (options.Mode == BackgroundMode.ColorsOnly)
@@ -258,6 +266,52 @@ public static class BackgroundRemoval
         }
         var nearSolid = Dilate(solid, w, h, 2);
 
+        // How grainy the backdrop is: the median step between neighbouring pixels of the part
+        // the search removed (the median, so a checkerboard's square edges don't count; only
+        // steps between pixels on the same side of the tolerance, so rims of areas don't either).
+        // A leftover of the backdrop has its grain; eyebrows, irises or hair of the backdrop's
+        // colour in a studio portrait are far more textured, and stay.
+        var grain = new float[n];
+        var histogram = new long[1024];   // quarter steps
+        long grainCount = 0;
+        for (int y = 0; y < h; y++)
+        {
+            ColorBgra* row = (ColorBgra*)source.GetRowPointer(y);
+            ColorBgra* below = (ColorBgra*)source.GetRowPointer(Math.Min(h - 1, y + 1));
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                var c = row[x];
+                bool isKey = dist[i] < t;
+                float sum = 0; int pairs = 0;
+                if (x + 1 < w && dist[i + 1] < t == isKey)
+                {
+                    var r = row[x + 1];
+                    sum += Math.Abs(c.R - r.R) + Math.Abs(c.G - r.G) + Math.Abs(c.B - r.B); pairs++;
+                }
+                if (y + 1 < h && dist[i + w] < t == isKey)
+                {
+                    var d = below[x];
+                    sum += Math.Abs(c.R - d.R) + Math.Abs(c.G - d.G) + Math.Abs(c.B - d.B); pairs++;
+                }
+                if (pairs == 0) continue;
+                grain[i] = sum / (3f * pairs);
+                if (!kept[i] && isKey) { histogram[Math.Min(1023, (int)(grain[i] * 4))]++; grainCount++; }
+            }
+        }
+        double backdropGrain = 0;
+        for (long seen = 0, b = 0; b < histogram.Length; b++)
+        {
+            seen += histogram[b];
+            if (seen * 2 >= grainCount && grainCount > 0) { backdropGrain = (b + 0.5) / 4; break; }
+        }
+        double maxGrain = Math.Max(2 * backdropGrain, backdropGrain + 3);
+        // A grainy backdrop is a photo's (a studio wall, paper shot with a camera): what is
+        // enclosed in the subject there is the subject's own (eyes, eyebrows, shadows), so only
+        // the leftovers joined to the removed background go. Scans and graphics are clean.
+        bool photo = !backdrop.UserChosen && backdropGrain > PhotoGrain;
+        bool clearEnclosed = options.RemoveEnclosed && !photo;
+
         // --- Background-coloured areas left in the result: which ones go ----------------------
         // Each 8-connected area is judged on what surrounds it. Next to the removed background it
         // is a leftover of it; enclosed, it goes only if the option is on. Either way, in subject
@@ -278,9 +332,11 @@ public static class BackgroundRemoval
             labelOf[start] = label;
             bool touchesOut = false;
             int rim = 0, sharp = 0;
+            double grainSum = 0;
             while (head < tail)
             {
                 int i = queue[head++];
+                grainSum += grain[i];
                 int x = i % w, y = i / w;
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++)
@@ -304,7 +360,9 @@ public static class BackgroundRemoval
             else
             {
                 bool contrasted = rim == 0 || sharp >= 0.5 * rim;
-                go = contrasted && (touchesOut || options.RemoveEnclosed);
+                // Picked colours are the user's say-so; found ones must also have the grain.
+                bool backdropLike = backdrop.UserChosen || tail < 16 || grainSum / tail <= maxGrain;
+                go = contrasted && backdropLike && (touchesOut || clearEnclosed);
             }
             if (!go) continue;
             for (int q = 0; q < tail; q++) removed[queue[q]] = true;
@@ -390,7 +448,7 @@ public static class BackgroundRemoval
         // Specks: with enclosed areas cleared, small spots inside the subject that blend its
         // colour with the background's (paper showing through ink) are partly background too.
         // Only small ones: a large pale area on that line is more likely a highlight.
-        if (options.RemoveEnclosed)
+        if (clearEnclosed)
         {
             var speckAlpha = new float[n];
             var candidate = new bool[n];

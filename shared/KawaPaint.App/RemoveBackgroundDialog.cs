@@ -1,7 +1,12 @@
-// KawaPaint - the settings of Image > Remove Background. A picture of the layer doubles as the
-// eyedropper: clicking it adds the colour under the pointer to the background colours (the dialog
-// is modal, so the canvas itself can't be clicked meanwhile). Every change goes to the caller's
-// preview callback (debounced); "Defaults" puts every setting back to the automatic ones.
+// KawaPaint - the settings of Image > Remove Background. A picture of the layer, showing what the
+// preview keeps, is where the user steers the search (the dialog is modal, so the canvas itself
+// can't be clicked meanwhile):
+//   - Pick: a click adds the colour under the pointer to the background colours;
+//   - Keep / Remove: brush strokes over parts that must stay or go. The subject search treats
+//     them as certain and redoes the cut around them, the usual way to correct a classic
+//     segmentation (GrabCut's own "user editing").
+// Every change goes to the caller's preview callback (debounced); "Defaults" puts every setting
+// back to the automatic ones and clears the strokes.
 
 using System;
 using System.Collections.Generic;
@@ -23,10 +28,20 @@ public sealed class RemoveBackgroundDialog : AppDialog
     /// <summary>More picked colours than this replace the oldest.</summary>
     public const int MaxColors = 8;
 
-    private const int PictureSize = 300;
+    private const int PictureSize = 340;
+
+    private enum PictureTool { Pick, Keep, Remove }
 
     private readonly Surface _picture;          // the layer, scaled to fit the picture box
     private readonly Image _image;
+    private readonly WriteableBitmap _bitmap;
+    private readonly byte[] _marks;             // per picture pixel: 0, SubjectStrokes.Keep or .Remove
+    private byte[]? _kept;                      // the preview's coverage at picture size, null until known
+    private PictureTool _tool = PictureTool.Pick;
+    private readonly RadioButton _pickTool, _keepTool, _removeTool;
+    private readonly Slider _brush;
+    private readonly Button _clearStrokes;
+    private Point? _lastStroke;
     private readonly ComboBox _mode;
     private readonly WrapPanel _swatches;
     private readonly TextBlock _colorsNote;
@@ -51,6 +66,7 @@ public sealed class RemoveBackgroundDialog : AppDialog
     {
         Mode = _mode.SelectedIndex == 1 ? BackgroundMode.ColorsOnly : BackgroundMode.Subject,
         Colors = _colors.ToArray(),
+        Strokes = HasStrokes ? new SubjectStrokes(_picture.Width, _picture.Height, (byte[])_marks.Clone()) : null,
         Tolerance = _toleranceSet ? Math.Round(_tolerance.Value) : null,
         RemoveEnclosed = _enclosed.IsChecked == true,
         CleanEdges = _cleanEdges.IsChecked == true,
@@ -65,7 +81,7 @@ public sealed class RemoveBackgroundDialog : AppDialog
         _preview = preview;
         _autoTolerance = autoTolerance;
         Title = "Remove Background";
-        Width = 380;
+        Width = 420;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -77,16 +93,43 @@ public sealed class RemoveBackgroundDialog : AppDialog
         double scale = Math.Min(1.0, Math.Min((double)PictureSize / source.Width, (double)PictureSize / source.Height));
         int pw = Math.Max(1, (int)Math.Round(source.Width * scale)), ph = Math.Max(1, (int)Math.Round(source.Height * scale));
         _picture = source.Resized(pw, ph);
+        _marks = new byte[pw * ph];
+        _bitmap = new WriteableBitmap(new PixelSize(pw, ph), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
         _image = new Image
         {
             Name = "BackgroundPicker",
-            Source = ToBitmap(_picture),
+            Source = _bitmap,
             Width = pw, Height = ph,
             Stretch = Stretch.Fill,
             Cursor = new Cursor(StandardCursorType.Cross)
         };
-        ToolTip.SetTip(_image, "Click the background to pick its color; click again to add more colors");
-        _image.PointerPressed += OnPick;
+        _image.PointerPressed += OnPicturePressed;
+        _image.PointerMoved += OnPictureMoved;
+        _image.PointerReleased += OnPictureReleased;
+        _image.PointerCaptureLost += (_, _) => EndStroke();
+
+        // --- Picture tools: eyedropper, or brushes to keep / remove parts -------------------
+        _pickTool = ToolButton("Pick color", "BackgroundToolPick", PictureTool.Pick,
+            "Click the background to pick its color; click again to add more colors");
+        _keepTool = ToolButton("Keep", "BackgroundToolKeep", PictureTool.Keep,
+            "Paint over parts of the subject that were removed: they are kept, and the cut is redone around them");
+        _removeTool = ToolButton("Remove", "BackgroundToolRemove", PictureTool.Remove,
+            "Paint over background that was kept: it is removed, and the cut is redone around it");
+        _pickTool.IsChecked = true;
+        _brush = new Slider { Name = "BackgroundBrush", Minimum = 2, Maximum = 24, Value = 6, Width = 80, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(_brush, "Brush size");
+        _clearStrokes = new Button { Content = "Clear strokes", Padding = new Thickness(8, 2), IsVisible = false };
+        ToolTip.SetTip(_clearStrokes, "Forget the Keep and Remove strokes");
+        _clearStrokes.Click += (_, _) => { Array.Clear(_marks); OnStrokesChanged(); };
+        var tools = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        var brushLabel = new TextBlock { Text = "Size", VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 };
+        foreach (var c in new Control[] { _pickTool, _keepTool, _removeTool, brushLabel, _brush, _clearStrokes })
+        {
+            c.Margin = new Thickness(0, 0, 6, 4);
+            tools.Children.Add(c);
+        }
+        root.Children.Add(tools);
+        UpdatePicture();
         var frame = new Border
         {
             Child = _image,
@@ -211,6 +254,7 @@ public sealed class RemoveBackgroundDialog : AppDialog
     {
         _resetting = true;
         _colors.Clear();
+        Array.Clear(_marks);
         _mode.SelectedIndex = 0;
         _toleranceSet = false;
         _tolerance.Value = _autoTolerance;
@@ -221,10 +265,133 @@ public sealed class RemoveBackgroundDialog : AppDialog
         _resetting = false;
         UpdateSwatches();
         UpdateToleranceText();
+        OnStrokesChanged(schedule: false);
         SchedulePreview();
     }
 
-    private void OnPick(object? sender, PointerPressedEventArgs e)
+    /// <summary>True when the user brushed parts to keep or remove.</summary>
+    public bool HasStrokes => Array.IndexOf(_marks, SubjectStrokes.Keep) >= 0 || Array.IndexOf(_marks, SubjectStrokes.Remove) >= 0;
+
+    /// <summary>Shows what the preview keeps, so the strokes can go where it went wrong.
+    /// <paramref name="coverage"/> is the layer-size coverage (0..255), null to show the layer as it is.</summary>
+    public void SetPreviewCoverage(byte[]? coverage, int width, int height)
+    {
+        if (coverage is null || coverage.Length != width * height) { _kept = null; UpdatePicture(); return; }
+        int pw = _picture.Width, ph = _picture.Height;
+        var kept = new byte[pw * ph];
+        for (int y = 0; y < ph; y++)
+        {
+            int sy = Math.Min(height - 1, (int)((y + 0.5) * height / ph));
+            for (int x = 0; x < pw; x++)
+                kept[y * pw + x] = coverage[sy * width + Math.Min(width - 1, (int)((x + 0.5) * width / pw))];
+        }
+        _kept = kept;
+        UpdatePicture();
+    }
+
+    /// <summary>Brushes a stroke from (x0, y0) to (x1, y1), in picture pixels, as the user's drag
+    /// does (also for tests).</summary>
+    public void Stroke(bool keep, double x0, double y0, double x1, double y1, double radius)
+    {
+        byte mark = keep ? SubjectStrokes.Keep : SubjectStrokes.Remove;
+        int pw = _picture.Width, ph = _picture.Height;
+        double length = Math.Max(1, Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)));
+        int steps = (int)Math.Ceiling(length / Math.Max(1, radius / 2));
+        double r2 = radius * radius;
+        for (int s = 0; s <= steps; s++)
+        {
+            double cx = x0 + (x1 - x0) * s / steps, cy = y0 + (y1 - y0) * s / steps;
+            int ax = Math.Max(0, (int)(cx - radius)), bx = Math.Min(pw - 1, (int)(cx + radius));
+            int ay = Math.Max(0, (int)(cy - radius)), by = Math.Min(ph - 1, (int)(cy + radius));
+            for (int y = ay; y <= by; y++)
+                for (int x = ax; x <= bx; x++)
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r2) _marks[y * pw + x] = mark;
+        }
+        UpdatePicture();
+    }
+
+    private RadioButton ToolButton(string label, string name, PictureTool tool, string tip)
+    {
+        var button = new RadioButton { Content = label, Name = name, GroupName = "BackgroundPictureTool", VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(button, tip);
+        button.IsCheckedChanged += (_, _) => { if (button.IsChecked == true) _tool = tool; };
+        return button;
+    }
+
+    private Point PicturePoint(PointerEventArgs e)
+    {
+        var p = e.GetPosition(_image);
+        return new Point(p.X / Math.Max(1, _image.Bounds.Width) * _picture.Width,
+                         p.Y / Math.Max(1, _image.Bounds.Height) * _picture.Height);
+    }
+
+    private void OnPicturePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_tool == PictureTool.Pick) { OnPick(e); return; }
+        var p = PicturePoint(e);
+        _lastStroke = p;
+        e.Pointer.Capture(_image);
+        Stroke(_tool == PictureTool.Keep, p.X, p.Y, p.X, p.Y, _brush.Value / 2);
+        e.Handled = true;
+    }
+
+    private void OnPictureMoved(object? sender, PointerEventArgs e)
+    {
+        if (_lastStroke is not { } last) return;
+        var p = PicturePoint(e);
+        Stroke(_tool == PictureTool.Keep, last.X, last.Y, p.X, p.Y, _brush.Value / 2);
+        _lastStroke = p;
+    }
+
+    private void OnPictureReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_lastStroke is null) return;
+        e.Pointer.Capture(null);
+        EndStroke();
+    }
+
+    private void EndStroke()
+    {
+        if (_lastStroke is null) return;
+        _lastStroke = null;
+        OnStrokesChanged();
+    }
+
+    private void OnStrokesChanged(bool schedule = true)
+    {
+        _clearStrokes.IsVisible = HasStrokes;
+        UpdatePicture();
+        if (schedule) SchedulePreview();
+    }
+
+    /// <summary>The picture: the layer, what the preview removes faded out, the strokes tinted.</summary>
+    private unsafe void UpdatePicture()
+    {
+        int pw = _picture.Width, ph = _picture.Height;
+        using var fb = _bitmap.Lock();
+        for (int y = 0; y < ph; y++)
+        {
+            ColorBgra* src = (ColorBgra*)_picture.GetRowPointer(y);
+            byte* dst = (byte*)fb.Address + (long)y * fb.RowBytes;
+            for (int x = 0; x < pw; x++)
+            {
+                var c = src[x];
+                int i = y * pw + x;
+                int a = c.A;
+                if (_kept is not null) a = a * (64 + _kept[i] * 191 / 255) / 255;   // removed parts show faintly
+                int r = c.R, g = c.G, b = c.B;
+                switch (_marks[i])
+                {
+                    case SubjectStrokes.Keep: r = (r + 40) / 2; g = (g + 220) / 2; b = (b + 60) / 2; a = Math.Max(a, 200); break;
+                    case SubjectStrokes.Remove: r = (r + 230) / 2; g = (g + 40) / 2; b = (b + 40) / 2; a = Math.Max(a, 200); break;
+                }
+                dst[x * 4] = (byte)b; dst[x * 4 + 1] = (byte)g; dst[x * 4 + 2] = (byte)r; dst[x * 4 + 3] = (byte)a;
+            }
+        }
+        _image.InvalidateVisual();
+    }
+
+    private void OnPick(PointerPressedEventArgs e)
     {
         var p = e.GetPosition(_image);
         int x = Math.Clamp((int)(p.X / Math.Max(1, _image.Bounds.Width) * _picture.Width), 0, _picture.Width - 1);
@@ -269,8 +436,8 @@ public sealed class RemoveBackgroundDialog : AppDialog
         _swatches.IsVisible = _colors.Count > 0;
         _clearColors.IsVisible = _colors.Count > 0;
         _colorsNote.Text = _colors.Count == 0
-            ? "Automatic, from the image's borders. Click the picture to pick it yourself."
-            : "Click the picture to add a color, a swatch to remove it.";
+            ? "Automatic, from the image's borders. Use Pick color on the picture to choose it yourself."
+            : "Pick color on the picture adds a color, a swatch removes it.";
     }
 
     private void UpdateToleranceText()
@@ -311,15 +478,6 @@ public sealed class RemoveBackgroundDialog : AppDialog
         }
         _previewTimer.Stop();
         _previewTimer.Start();
-    }
-
-    private static unsafe WriteableBitmap ToBitmap(Surface s)
-    {
-        var bitmap = new WriteableBitmap(new PixelSize(s.Width, s.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
-        using var fb = bitmap.Lock();
-        for (int y = 0; y < s.Height; y++)
-            Buffer.MemoryCopy(s.GetRowPointer(y), (byte*)fb.Address + (long)y * fb.RowBytes, fb.RowBytes, s.Width * 4);
-        return bitmap;
     }
 
     private static IBrush Checkerboard()

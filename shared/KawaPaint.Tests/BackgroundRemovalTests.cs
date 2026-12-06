@@ -159,6 +159,39 @@ public class BackgroundRemovalTests
     }
 
     [Fact]
+    public void KeepsTheEyesOfAStudioPortrait()
+    {
+        // A plain but grainy studio backdrop, and "eyes" of its colour inside the face: on a
+        // photo they are the subject's own (eyes, eyebrows), not backdrop showing through.
+        var rng = new Random(4);
+        using var image = new Surface(240, 200);
+        var brown = ColorBgra.FromBgr(50, 70, 110);
+        for (int y = 0; y < 200; y++)
+            for (int x = 0; x < 240; x++)
+            {
+                int n = rng.Next(-4, 5);
+                image[x, y] = ColorBgra.FromBgr((byte)(brown.B + n), (byte)(brown.G + n), (byte)(brown.R + n));
+            }
+        for (int y = 0; y < 200; y++)
+            for (int x = 0; x < 240; x++)
+            {
+                if ((x - 120) * (x - 120) + (y - 100) * (y - 100) > 70 * 70) continue;
+                int n = rng.Next(-4, 5);
+                bool eye = (x - 95) * (x - 95) + (y - 85) * (y - 85) <= 64 || (x - 145) * (x - 145) + (y - 85) * (y - 85) <= 64;
+                // An iris: near the backdrop's colour, but textured where the backdrop is smooth.
+                int m = eye ? rng.Next(-10, 11) : 0;
+                image[x, y] = eye
+                    ? ColorBgra.FromBgr((byte)(brown.B + m), (byte)(brown.G + 8 + m), (byte)(brown.R + 14 + m))
+                    : ColorBgra.FromBgr((byte)(130 + n), (byte)(160 + n), (byte)(210 + n));
+            }
+        var cut = BackgroundRemoval.Compute(image);
+        Assert.Equal(0, cut.Coverage[5 * 240 + 5]);
+        Assert.Equal(255, cut.Coverage[85 * 240 + 95]);
+        Assert.Equal(255, cut.Coverage[85 * 240 + 145]);
+        Assert.Equal(255, cut.Coverage[130 * 240 + 120]);
+    }
+
+    [Fact]
     public void ABusyBackdropIsNotClearedOnColourAlone()
     {
         var rng = new Random(4);

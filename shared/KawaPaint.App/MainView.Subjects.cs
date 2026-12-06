@@ -134,7 +134,8 @@ public partial class MainView
         RemoveBackgroundDialog? dialog = null;
 
         static string KeyOf(BackgroundOptions o)
-            => o.Mode + ":" + string.Join(",", o.Colors.Select(c => c.Bgra.ToString("X8")));
+            => o.Mode + ":" + string.Join(",", o.Colors.Select(c => c.Bgra.ToString("X8")))
+               + ":" + (o.Strokes?.GetHashCode().ToString("X8") ?? "-");
 
         BackgroundCut Compute(BackgroundOptions o)
         {
@@ -142,7 +143,7 @@ public partial class MainView
             string key = KeyOf(o);
             if (subject is null || subjectKey != key)
             {
-                var seeded = new SubjectOptions { WorkingSize = searchOptions.WorkingSize, BackdropColors = o.Colors };
+                var seeded = new SubjectOptions { WorkingSize = searchOptions.WorkingSize, BackdropColors = o.Colors, Strokes = o.Strokes };
                 subject = SubjectSegmentation.Find(snapshot, hint, seeded);
                 subjectKey = key;
             }
@@ -164,7 +165,7 @@ public partial class MainView
                     ? "Nothing would be left - lower the tolerance or pick other colors"
                     : hinted
                         ? "No subject stands out inside the selection - pick the background color, or try Background colors only"
-                        : "No subject stands out - pick the background color, or select roughly around the subject first";
+                        : "No subject stands out - brush Keep over it, pick the background color, or select roughly around the subject first";
             if (!cut.Backdrop.Usable)
                 return "The background is not a plain color, so only the subject search applies. "
                     + "Pick its color to also clear what is left of it.";
@@ -185,6 +186,7 @@ public partial class MainView
                 if (mine != version || closed) return;
                 shown = cut; shownOptions = o;
                 Show(cut);
+                dialog?.SetPreviewCoverage(cut.Coverage, cut.Width, cut.Height);
                 dialog?.SetAutoTolerance(BackgroundRemoval.AutoTolerance(cut.Backdrop));
                 dialog?.SetStatus(Describe(cut, o));
             }

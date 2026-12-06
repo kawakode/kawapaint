@@ -1396,6 +1396,19 @@ internal static class UiSmokeTest
             dialog.ResetToDefaults();
             Assert(dialog.Result.Colors.Count == 0 && dialog.Result.Tolerance is null && dialog.Result.RemoveEnclosed,
                 "Defaults did not reset the settings");
+
+            // A Remove stroke over the subject takes it out of the preview; Defaults forgets it.
+            double pictureScale = Math.Min(1.0, Math.Min(340.0 / layer.Surface.Width, 340.0 / layer.Surface.Height));
+            WaitFor(() => layer.Surface[3, 3].A == 0, "the background removal was not previewed before the stroke");
+            dialog.Stroke(keep: false, cx * pictureScale - 10, cy * pictureScale, cx * pictureScale + 10, cy * pictureScale, 10);
+            Assert(dialog.HasStrokes && dialog.Result.Strokes is { IsEmpty: false }, "the Remove stroke was not taken");
+            Field<Action<BackgroundOptions>>(dialog, "_preview")(dialog.Result);   // what the debounce timer does
+            WaitFor(() => layer.Surface[cx, cy].A == 0, "a Remove stroke did not take that part out of the preview");
+            Screenshot(window, "remove-background-strokes");
+            dialog.ResetToDefaults();
+            Assert(!dialog.HasStrokes && dialog.Result.Strokes is null, "Defaults did not clear the strokes");
+            Field<Action<BackgroundOptions>>(dialog, "_preview")(dialog.Result);
+            WaitFor(() => layer.Surface[cx, cy].A == 255, "the subject did not come back once the strokes were cleared");
             Click(dialog, "OK");
             Wait(applied);
             Assert(layer.Surface[3, 3].A == 0 && layer.Surface[cx, cy].A == 255, "the dialog did not remove the background");

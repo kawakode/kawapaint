@@ -181,6 +181,52 @@ public class SubjectSegmentationTests
     }
 
     [Fact]
+    public void KeepStrokesBringBackAPartTheSearchDropped()
+    {
+        // The small disk is under 5 % of the big one: dropped as noise, unless the user marks it.
+        using var image = Backdrop(300, 200);
+        Disk(image, 150, 100, 70, ColorBgra.FromBgr(40, 60, 190));
+        Disk(image, 40, 40, 12, ColorBgra.FromBgr(160, 60, 30), seed: 9);
+        var plain = SubjectSegmentation.Find(image);
+        Assert.Equal(0, plain.Coverage[40 * 300 + 40]);
+
+        // Strokes at a smaller size than the image, as the dialog's picture gives them.
+        var marks = new byte[150 * 100];
+        for (int x = 17; x <= 23; x++) marks[20 * 150 + x] = SubjectStrokes.Keep;
+        var mask = SubjectSegmentation.Find(image, options: new SubjectOptions { Strokes = new SubjectStrokes(150, 100, marks) });
+        Assert.Equal(2, mask.SubjectCount);
+        Assert.True(IoU(mask.Coverage, 300, 200, (x, y) => InDisk(x, y, 150, 100, 70) || InDisk(x, y, 40, 40, 12)) > 0.9);
+    }
+
+    [Fact]
+    public void RemoveStrokesTakeAPartOut()
+    {
+        using var image = Backdrop(300, 160);
+        Disk(image, 70, 80, 40, ColorBgra.FromBgr(40, 60, 190));
+        Disk(image, 220, 80, 50, ColorBgra.FromBgr(160, 60, 30), seed: 9);
+        // Brushed over most of the small disk, as a user scribbles over what should go.
+        var marks = new byte[300 * 160];
+        for (int y = 0; y < 160; y++)
+            for (int x = 0; x < 300; x++)
+                if (InDisk(x, y, 70, 80, 32)) marks[y * 300 + x] = SubjectStrokes.Remove;
+        var mask = SubjectSegmentation.Find(image, options: new SubjectOptions { Strokes = new SubjectStrokes(300, 160, marks) });
+        Assert.Equal(1, mask.SubjectCount);
+        Assert.True(IoU(mask.Coverage, 300, 160, (x, y) => InDisk(x, y, 220, 80, 50)) > 0.93);
+        Assert.Equal(0, mask.Coverage[80 * 300 + 70]);
+    }
+
+    [Fact]
+    public void StrokesCompareByTheirMarks()
+    {
+        var a = new SubjectStrokes(2, 1, [SubjectStrokes.Keep, 0]);
+        var b = new SubjectStrokes(2, 1, [SubjectStrokes.Keep, 0]);
+        Assert.Equal(a, b);
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.NotEqual(a, new SubjectStrokes(2, 1, [0, SubjectStrokes.Remove]));
+        Assert.True(new SubjectStrokes(1, 1, [0]).IsEmpty);
+    }
+
+    [Fact]
     public void ASubjectRunningOffTheEdgeKeepsItsEdgePixels()
     {
         // Head-and-shoulders framing: the subject is cut by the bottom of the image.

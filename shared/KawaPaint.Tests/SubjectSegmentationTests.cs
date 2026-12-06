@@ -181,6 +181,36 @@ public class SubjectSegmentationTests
     }
 
     [Fact]
+    public void APrintOfTheBackdropsColourStaysOnThePhotosSubject()
+    {
+        // A busy, photo-like backdrop with white in it, and a dark shirt with a white print:
+        // the print matches the backdrop's colour but belongs to the subject.
+        var rng = new Random(7);
+        ColorBgra[] palette = [ColorBgra.FromBgr(240, 240, 240), ColorBgra.FromBgr(120, 140, 60), ColorBgra.FromBgr(150, 150, 150),
+            ColorBgra.FromBgr(60, 120, 200), ColorBgra.FromBgr(170, 90, 40)];
+        using var image = new Surface(300, 240);
+        for (int by = 0; by < 240; by += 12)
+            for (int bx = 0; bx < 300; bx += 12)
+            {
+                var c = palette[rng.Next(palette.Length)];
+                for (int y = by; y < Math.Min(240, by + 12); y++)
+                    for (int x = bx; x < Math.Min(300, bx + 12); x++)
+                    {
+                        int n = rng.Next(-12, 13);
+                        image[x, y] = ColorBgra.FromBgr((byte)Math.Clamp(c.B + n, 0, 255), (byte)Math.Clamp(c.G + n, 0, 255), (byte)Math.Clamp(c.R + n, 0, 255));
+                    }
+            }
+        Disk(image, 150, 120, 80, ColorBgra.FromBgr(45, 40, 40));
+        for (int y = 114; y < 126; y++)
+            for (int x = 142; x < 162; x++)
+                image[x, y] = ColorBgra.FromBgr((byte)(240 - rng.Next(0, 6)), 240, 240);
+        var mask = SubjectSegmentation.Find(image);
+        Assert.False(mask.Backdrop.Flat);
+        Assert.Equal(255, mask.Coverage[120 * 300 + 152]);   // the print
+        Assert.Equal(255, mask.Coverage[150 * 300 + 150]);   // the shirt
+    }
+
+    [Fact]
     public void KeepStrokesBringBackAPartTheSearchDropped()
     {
         // The small disk is under 5 % of the big one: dropped as noise, unless the user marks it.

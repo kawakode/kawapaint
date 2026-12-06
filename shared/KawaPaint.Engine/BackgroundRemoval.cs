@@ -168,6 +168,7 @@ public static class BackgroundRemoval
             MinSubjectShare = subjectOptions.MinSubjectShare,
             MinRelativeSize = subjectOptions.MinRelativeSize,
             MaxHoleShare = subjectOptions.MaxHoleShare,
+            MaxPhotoHoleShare = subjectOptions.MaxPhotoHoleShare,
             BackdropColors = options.Colors,
             BackdropTolerance = options.Colors.Count > 0 && options.Tolerance is { } t ? BackgroundOptions.ToDistance(t) : null,
             Strokes = options.Strokes ?? subjectOptions.Strokes

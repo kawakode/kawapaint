@@ -40,6 +40,11 @@ public sealed class SubjectOptions
     /// <summary>Background pockets inside a subject smaller than this share of the image are filled.</summary>
     public double MaxHoleShare { get; init; } = 0.0005;
 
+    /// <summary>The same, on a photo's backdrop (not a plain colour): pockets inside a subject
+    /// there are mostly its own colours that happen to match the backdrop (a white print on a
+    /// shirt against a white wall), so larger ones are filled. A Remove stroke keeps one open.</summary>
+    public double MaxPhotoHoleShare { get; init; } = 0.005;
+
     /// <summary>Background colours chosen by the user (the eyedropper). Empty: they are found
     /// automatically from the colours along the image's borders.</summary>
     public IReadOnlyList<ColorBgra> BackdropColors { get; init; } = [];
@@ -228,7 +233,8 @@ public static class SubjectSegmentation
         }
 
         // --- Clean-up: drop specks, fill pinholes, number the subjects ---------------------
-        var (componentLabels, areas) = CleanUp(labels, w, h, options, stroked);
+        double holeShare = backdrop.Flat || backdrop.UserChosen ? options.MaxHoleShare : Math.Max(options.MaxHoleShare, options.MaxPhotoHoleShare);
+        var (componentLabels, areas) = CleanUp(labels, w, h, options, holeShare, stroked);
         if (areas.Length == 0) return Empty(fullW, fullH, w, h, backdrop);
 
         // The sure-background ring cannot be a subject; a subject that runs off the image edge
@@ -709,7 +715,7 @@ public static class SubjectSegmentation
 
     /// <param name="stroked">The user's marks at working size (1 keep, 2 remove), or null:
     /// a pocket they marked is never filled, a part they marked is never dropped.</param>
-    private static (int[] Labels, int[] Areas) CleanUp(bool[] fg, int w, int h, SubjectOptions options, byte[]? stroked = null)
+    private static (int[] Labels, int[] Areas) CleanUp(bool[] fg, int w, int h, SubjectOptions options, double holeShare, byte[]? stroked = null)
     {
         int n = w * h;
         // Pinholes: background pockets that don't reach the edge and are tiny.
@@ -717,7 +723,7 @@ public static class SubjectSegmentation
         var marked = new bool[bgAreas.Length];
         if (stroked is not null)
             for (int i = 0; i < n; i++) if (bgLabels[i] > 0 && stroked[i] == 2) marked[bgLabels[i] - 1] = true;
-        int maxHole = (int)Math.Ceiling(n * options.MaxHoleShare);
+        int maxHole = (int)Math.Ceiling(n * holeShare);
         for (int i = 0; i < n; i++)
         {
             int l = bgLabels[i];

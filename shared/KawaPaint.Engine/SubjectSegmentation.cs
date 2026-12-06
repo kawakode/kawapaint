@@ -354,7 +354,7 @@ public static class SubjectSegmentation
     }
 
     /// <summary>Turns border-seeded background of the colours brushed as Keep (closer to them than
-    /// to the backdrop's) into probable subject.</summary>
+    /// to the backdrop's), joined to the strokes, into probable subject.</summary>
     private static void UnseedKeptColours(float[] color, bool[] opaque, SubjectStrokes strokes, int w, int h,
         byte[] trimap, double[][] backdrop)
     {
@@ -366,13 +366,29 @@ public static class SubjectSegmentation
         if (kept.Count == 0) return;
         var centers = KMeans(color, kept, Math.Min(Components, kept.Count), 6);
         const double Near = 30 * 30;
-        for (int i = 0; i < trimap.Length; i++)
+        bool Lift(int i) => trimap[i] <= 1 && opaque[i] && NearestDistance2(color, i, centers) is var toKept && toKept <= Near
+            && (backdrop.Length == 0 || NearestDistance2(color, i, backdrop) > toKept);
+        // Only what joins the strokes through those colours: the same colours elsewhere in the
+        // picture (wood the colour of skin) stay as they were seeded.
+        var queue = new Queue<int>(kept);
+        var seen = new bool[trimap.Length];
+        foreach (int i in kept) seen[i] = true;
+        while (queue.Count > 0)
         {
-            if (trimap[i] > 1 || !opaque[i]) continue;
-            double toKept = NearestDistance2(color, i, centers);
-            if (toKept > Near) continue;
-            if (backdrop.Length > 0 && NearestDistance2(color, i, backdrop) <= toKept) continue;
-            trimap[i] = 2;
+            int i = queue.Dequeue();
+            int x = i % w, y = i / w;
+            for (int k = 0; k < 4; k++)
+            {
+                int nx = x + (k == 0 ? 1 : k == 1 ? -1 : 0), ny = y + (k == 2 ? 1 : k == 3 ? -1 : 0);
+                if ((uint)nx >= (uint)w || (uint)ny >= (uint)h) continue;
+                int j = ny * w + nx;
+                if (seen[j]) continue;
+                seen[j] = true;
+                if (trimap[j] >= 2) { queue.Enqueue(j); continue; }   // already subject: pass through
+                if (!Lift(j)) continue;
+                trimap[j] = 2;
+                queue.Enqueue(j);
+            }
         }
     }
 

@@ -13,6 +13,7 @@ using KawaPaint.App;
 using KawaPaint.App.Core;
 using KawaPaint.Engine;
 using KawaPaint.Engine.Codecs;
+using KawaPaint.Engine.Text;
 
 namespace KawaPaint.Sandbox;
 
@@ -56,6 +57,7 @@ internal static class UiSmokeTest
         Check("one-finger drawing and two-finger zoom", TouchDrawing);
         Check("modal shortcuts and focus", ModalInput);
         Check("inline text editing", InlineTextEditing);
+        Check("text fonts and artistic layouts", StyledTextEditing);
         Check("adjustment cancellation", AdjustmentCancellation);
         Check("dialogs need no window", DialogsNeedNoWindow);
         Check("dialogs in a desktop window", DesktopDialogWindow);
@@ -100,6 +102,8 @@ internal static class UiSmokeTest
 
     private static void InlineTextEditing()
     {
+        // Plain default text: a font or layout remembered from an earlier run must not leak in.
+        SettingsService.Instance.Settings.Drawing.TextStyle = null;
         WithView(900, 700, (view, window) =>
         {
             var canvas = view.FindControl<SurfaceView>("Canvas")!;
@@ -110,6 +114,7 @@ internal static class UiSmokeTest
             canvas.ZoomToFit();
             canvas.ZoomActual();
             Invoke(view, "SelectTool", "Text");
+            Pump();   // the Text options replace the other groups, which can change the bar's height
             var insertion = canvas.TranslatePoint(canvas.Origin + new Vector(30, 60) * canvas.Zoom, window)!.Value;
             window.MouseDown(insertion, MouseButton.Left);
             window.MouseUp(insertion, MouseButton.Left);
@@ -134,7 +139,7 @@ internal static class UiSmokeTest
             window.MouseMove(start + delta, RawInputModifiers.LeftMouseButton);
             window.MouseUp(start + delta, MouseButton.Left);
             Pump();
-            Assert(Field<Point>(view, "_textPosition") == new Point(70, 85), "drag did not account for canvas zoom");
+            Assert(Field<Point>(view, "_textPosition") == new Point(70, 85), "drag did not account for canvas zoom " + Field<Point>(view, "_textPosition"));
             Assert(editor.IsFocused, "dragging did not return focus to the text input");
             Screenshot(window, "inline-text");
             var finalize = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "FinalizeTextButton");
@@ -180,6 +185,104 @@ internal static class UiSmokeTest
             Pump();
             Assert(Field<TextBox?>(view, "_textEditor") is null && !canvas.History.CanUndo,
                 "pending text survived document replacement");
+        });
+    }
+
+    private static void StyledTextEditing()
+    {
+        WithView(1400, 800, (view, window) =>
+        {
+            var canvas = view.FindControl<SurfaceView>("Canvas")!;
+            var doc = new Document(500, 400);
+            var layer = doc.AddLayer();
+            canvas.SetDocument(doc);
+            Pump();
+            canvas.ZoomToFit();
+            canvas.ZoomActual();
+            Invoke(view, "SelectTool", "Text");
+            Pump();
+            try
+            {
+                var group = view.FindControl<WrapPanel>("TextGroup")!;
+                Assert(group.IsVisible && !view.FindControl<StackPanel>("SizeGroup")!.IsVisible,
+                    "Text options did not replace the other tool options");
+                var fonts = group.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "TextFontBox");
+                var bebas = fonts.Items.Cast<object>().FirstOrDefault(i => i.ToString() == "Bebas Neue")
+                    ?? throw new Exception("bundled fonts missing from the font list");
+                fonts.SelectedItem = bebas;
+                // The inline editor measures with the same bundled font the engine draws with, so
+                // its caret lines up with the rendered letters.
+                foreach (string family in new[] { "Bebas Neue", "Lora", "Press Start 2P", "Inter" })
+                {
+                    var ui = new Avalonia.Media.FormattedText("Hamburgefonstiv", System.Globalization.CultureInfo.InvariantCulture,
+                        Avalonia.Media.FlowDirection.LeftToRight, new Avalonia.Media.Typeface(BundledFonts.ForUi(family)), 40,
+                        Avalonia.Media.Brushes.Black).WidthIncludingTrailingWhitespace;
+                    using var font = FontLibrary.CreateFont(new TextStyle { FontFamily = family, Size = 40 });
+                    float engine = font.MeasureText("Hamburgefonstiv");
+                    Assert(Math.Abs(ui - engine) < engine * 0.03, $"{family}: editor measures {ui:0.#} px, engine draws {engine:0.#} px");
+                }
+                Invoke(view, "OnTextRequested", 40, 40);
+                Pump();
+                window.KeyTextInput("Bebas Neue, typed in place");
+                Pump();
+                Screenshot(window, "text-normal-font");
+                PressKey(window, Key.Escape);
+
+                var layouts = group.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "TextLayoutBox");
+                layouts.SelectedIndex = 2;   // Circle
+                Pump();
+                var radius = group.GetVisualDescendants().OfType<NumericUpDown>().Single(c => c.Name == "TextRadiusBox");
+                radius.Value = 110;
+                group.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Content as string == "Fit").IsChecked = true;
+                Pump();
+
+                Invoke(view, "OnTextRequested", 250, 200);
+                Pump();
+                var editor = Field<TextBox?>(view, "_textEditor") ?? throw new Exception("text input did not open");
+                window.KeyTextInput("KAWAPAINT * TEXT ON A CIRCLE * ");
+                Pump();
+                // Restyling while typing keeps the text open.
+                var size = group.GetVisualDescendants().OfType<NumericUpDown>().Single(c => c.Name == "TextSizeBox");
+                var sizePoint = size.TranslatePoint(new Point(10, size.Bounds.Height / 2), window)!.Value;
+                window.MouseDown(sizePoint, MouseButton.Left);
+                window.MouseUp(sizePoint, MouseButton.Left);
+                size.Value = 36;
+                Pump();
+                Assert(Field<TextBox?>(view, "_textEditor") is not null, "clicking a Text option finished the text");
+                var preview = view.GetVisualDescendants().OfType<Image>().FirstOrDefault(i => i.Source is Avalonia.Media.Imaging.WriteableBitmap && i.IsVisible);
+                Assert(preview is not null, "shaped text has no canvas preview");
+                Screenshot(window, "text-circle");
+                var style = Field<TextStyle>(view, "_textStyle").Clone();
+                Assert(style.FontFamily == "Bebas Neue" && style.Layout == TextLayout.Circle && style.Radius == 110 && style.Size == 36 && style.FitToPath,
+                    "options bar did not reach the text style: " + style.Serialize());
+                PressKey(window, Key.Enter, RawInputModifiers.Control);
+                Assert(Field<TextBox?>(view, "_textEditor") is null && canvas.History.CanUndo, "shaped text did not commit");
+                using var expected = new Surface(500, 400);
+                StyledText.Draw(expected, "KAWAPAINT * TEXT ON A CIRCLE * ", 250, 200, style, canvas.BrushColor);
+                Assert(SamePixels(layer.Surface, expected), "committed text differs from the styled rendering");
+
+                // Text along a drawn path: a drag traces it, the text opens on release.
+                layouts.SelectedIndex = 6;   // Drawn path
+                Pump();
+                Point OnCanvas(double x, double y) => canvas.TranslatePoint(canvas.Origin + new Vector(x, y) * canvas.Zoom, window)!.Value;
+                window.MouseDown(OnCanvas(40, 330), MouseButton.Left);
+                for (int i = 1; i <= 20; i++)
+                    window.MouseMove(OnCanvas(40 + i * 20, 330 - 60 * Math.Sin(i / 4.0)), RawInputModifiers.LeftMouseButton);
+                window.MouseUp(OnCanvas(440, 330 - 60 * Math.Sin(5)), MouseButton.Left);
+                Pump();
+                Assert(Field<TextBox?>(view, "_textEditor") is not null, "drawing a path did not open the text input");
+                Assert(Field<TextStyle>(view, "_textStyle").PathPoints.Count > 5, "drawn path was not kept");
+                window.KeyTextInput("along the path I drew");
+                Pump();
+                Screenshot(window, "text-path");
+                using var before = layer.Surface.Clone();
+                PressKey(window, Key.Enter, RawInputModifiers.Control);
+                Assert(!SamePixels(layer.Surface, before), "path text drew nothing");
+            }
+            finally
+            {
+                SettingsService.Instance.Settings.Drawing.TextStyle = null;
+            }
         });
     }
 

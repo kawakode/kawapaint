@@ -448,6 +448,9 @@
                               KeyDown="OnToleranceKeyDown" LostFocus="OnToleranceTextCommit"
                               ToolTip.Tip="How far a pixel's color may differ and still be filled - pick a value or type your own; scroll to nudge it" />
                 </StackPanel>
+                <!-- Text tool: font, rendering and artistic layout. Filled in from code (see
+                     MainView.TextOptions.cs) and shown only while the Text tool is active. -->
+                <WrapPanel x:Name="TextGroup" Orientation="Horizontal" IsVisible="False" />
                 <StackPanel x:Name="SelectGroup" Classes="group">
                     <TextBlock Text="Selection:" />
                     <ToggleButton x:Name="CombineReplaceBtn" Content="New" Tag="Replace" Click="OnSelectionCombineMode"

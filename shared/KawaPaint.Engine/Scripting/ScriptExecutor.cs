@@ -163,9 +163,15 @@ public static class ScriptExecutor
             case "text.draw":
                 if (!InRange(currentLayer, doc)) return Skip("no current layer");
                 if (step.Args.Count < 4 || step.StringArgs.Count < 1) return Skip("missing text arguments");
-                TextOps.DrawText(doc.Layers[currentLayer].Surface, step.StringArgs[0],
-                    (float)step.Args[0], (float)step.Args[1], (float)step.Args[2],
+            {
+                // An optional second string carries the full TextStyle (font, layout...); the size
+                // argument stays authoritative so older scripts and hand edits keep working.
+                var style = step.StringArgs.Count > 1 ? Text.TextStyle.Parse(step.StringArgs[1]) : new Text.TextStyle();
+                style.Size = (float)step.Args[2];
+                Text.StyledText.Draw(doc.Layers[currentLayer].Surface, step.StringArgs[0],
+                    (float)step.Args[0], (float)step.Args[1], style,
                     ColorBgra.FromUInt32(checked((uint)step.Args[3])));
+            }
                 return Ok();
 
             case "layer.up":

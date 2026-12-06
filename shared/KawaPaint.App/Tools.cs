@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using KawaPaint.Engine;
+using Point = Avalonia.Point;
 
 namespace KawaPaint.App;
 
@@ -392,13 +393,52 @@ public sealed class GradientTool : ShapeToolBase
         => GradientOps.LinearGradient(c.Layer.Surface, x0, y0, x1, y1, c.PrimaryColor, c.SecondaryColor);
 }
 
-/// <summary>Text tool: a click starts an editable text block at that image point.</summary>
+/// <summary>
+/// Text tool: a click starts an editable text block at that image point. When the text follows a
+/// drawn path (<see cref="DrawsPath"/>), a drag traces that path instead and the text block opens
+/// on release.
+/// </summary>
 public sealed class TextTool : ITool
 {
+    private List<Point>? _path;
+
     public string Name => "Text";
-    public void PointerDown(ToolContext c) => c.RequestText(c.IX, c.IY);
-    public void PointerMove(ToolContext c) { }
-    public void PointerUp(ToolContext c) { }
+
+    /// <summary>Asked at pointer-down: does a drag draw a path for the text?</summary>
+    public Func<bool>? DrawsPath { get; set; }
+
+    /// <summary>The path so far, in image coordinates, while it is being drawn.</summary>
+    public Action<IReadOnlyList<Point>>? PathChanged { get; set; }
+
+    /// <summary>The finished path, in image coordinates (a click gives a single point).</summary>
+    public Action<IReadOnlyList<Point>>? PathCompleted { get; set; }
+
+    public void PointerDown(ToolContext c)
+    {
+        if (DrawsPath?.Invoke() == true)
+        {
+            _path = new List<Point> { new(c.X, c.Y) };
+            PathChanged?.Invoke(_path);
+            return;
+        }
+        c.RequestText(c.IX, c.IY);
+    }
+
+    public void PointerMove(ToolContext c)
+    {
+        if (_path is null) return;
+        var last = _path[^1];
+        if (Math.Abs(c.X - last.X) + Math.Abs(c.Y - last.Y) < 3) return;
+        _path.Add(new Point(c.X, c.Y));
+        PathChanged?.Invoke(_path);
+    }
+
+    public void PointerUp(ToolContext c)
+    {
+        if (_path is not { } path) return;
+        _path = null;
+        PathCompleted?.Invoke(path);
+    }
 }
 
 /// <summary>Places or edits a non-destructive CSV-backed text zone.</summary>

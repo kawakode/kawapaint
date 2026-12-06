@@ -180,6 +180,19 @@ gradient (left to right, top to bottom, diagonal, from the centre, or from the i
 edge of the contour) and its opacity. The canvas previews every change; OK is one undo step, on the
 active layer or on a new layer just above it. Colours start from the primary and secondary colours.
 
+## Text: fonts and artistic layouts
+
+The **Text** tool's options bar picks the font (the system's fonts plus 15 shipped with the app,
+which also work in the browser, where no system font is available), the size, bold, italic,
+antialiasing on or off (hard pixel edges for pixel art), alignment, letter spacing and a
+"fantasy" setting that tilts, bounces and resizes each letter at random (**Shuffle** draws again).
+**Layout** bends the text: an **arc** (up or down), around a **circle** (inside or outside, with
+**Fit** spreading it over the whole ring), along a **wave**, a **spiral**, around a **shape**
+(ellipse, rectangle, triangle, star, heart) or along a **path you draw**: choose *Drawn path*,
+then drag on the canvas and type. The canvas shows the exact result while you type; Ctrl+Enter
+finalizes it as one undo step, and recorded scripts replay it with the same font and layout.
+Characters a font lacks are borrowed from another font that has them.
+
 ### Mail merge from CSV
 
 Use the **Dynamic Text / CSV Zone** tool to place a non-destructive text area on a template. Its
@@ -241,6 +254,12 @@ python3 tools/measure-pdn-heritage.py
 - [Avalonia.Themes.Fluent](https://github.com/AvaloniaUI/Avalonia) - Fluent design theme
 - [Avalonia.Fonts.Inter](https://github.com/AvaloniaUI/Avalonia) - Inter font package
 - [Avalonia.Browser](https://github.com/AvaloniaUI/Avalonia) - WebAssembly browser support
+
+**Fonts** (in [shared/KawaPaint.App/Assets/Fonts](shared/KawaPaint.App/Assets/Fonts), each beside its licence)
+
+- Lora, Abril Fatface, Space Mono, Dancing Script, Bebas Neue, Bangers, Righteous, Orbitron, Monoton, Creepster, Press Start 2P and UnifrakturMaguntia - SIL Open Font License 1.1, from [Google Fonts](https://github.com/google/fonts)
+- Permanent Marker - Apache License 2.0, from [Google Fonts](https://github.com/google/fonts)
+- Inter - SIL Open Font License 1.1, through Avalonia.Fonts.Inter
 
 **Icons**
 

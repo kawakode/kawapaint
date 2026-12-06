@@ -2966,10 +2966,13 @@ public partial class MainView : UserControl
         // is what reports it; see PenTool.PathClosed.
         if (tool is PenTool newPen)
             newPen.PathClosed = () => StatusText.Text = "Pen: path closed into the selection";
+        if (tool is TextTool textTool) AttachTextTool(textTool);
 
         Canvas.CurrentTool = tool;
         UpdateToolOptions(tag);
-        StatusText.Text = tag == "Pen" ? PenHint : "Tool: " + tool.Name;
+        StatusText.Text = tag == "Pen" ? PenHint
+            : tag == "Text" && _textStyle.Layout == KawaPaint.Engine.Text.TextLayout.Path ? TextPathHint
+            : "Tool: " + tool.Name;
     }
 
     /// <summary>Greys out toolbar options the active tool ignores.</summary>
@@ -2988,6 +2991,12 @@ public partial class MainView : UserControl
         FillShapesCheck.IsEnabled = tag is "Rect" or "Ellipse" or "RoundRect" or "Freeform" or "Star" or "Arrow";
         BucketGroup.IsEnabled = tag is "Fill" or "Wand" or "Recolor";
         SelectGroup.IsEnabled = tag is "RectSel" or "EllipseSel" or "Lasso" or "Wand" or "Pen";
+        // A dozen controls: shown only for the tool they belong to, on every form factor. The Text
+        // tool uses none of the other groups, so they make room for it instead of greying out.
+        bool text = tag == "Text";
+        TextGroup.IsVisible = text;
+        foreach (var group in new Control[] { SizeGroup, BrushGroup, ShapeGroup, BucketGroup, SelectGroup })
+            group.IsVisible = !text;
 
         // Greyed-out fields are close to unreadable on a phone or tablet, and the row has no room
         // to spare there: show only what the tool uses.

@@ -125,6 +125,9 @@ public sealed class DrawingSettings
     /// beside a pen that does the drawing.
     /// </summary>
     public bool? TouchDrawingEnabled { get; set; }
+
+    /// <summary>The Text tool's last font and layout, as <see cref="KawaPaint.Engine.Text.TextStyle.Serialize"/> writes it.</summary>
+    public string? TextStyle { get; set; }
 }
 
 public sealed class AutosaveSettings
